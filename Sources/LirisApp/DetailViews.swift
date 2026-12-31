@@ -1,30 +1,60 @@
 import SwiftUI
 import LirisCore
 
+struct SettingSwitchRow: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 11)).foregroundStyle(.white.opacity(0.82)).lineLimit(1)
+            Spacer(minLength: 6)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityLabel(title)
+        }
+    }
+}
+
 struct AppearanceControls: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Overlay style").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                Picker("Overlay style", selection: $model.overlayMode) {
+                    ForEach(OverlayMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+            VStack(alignment: .leading, spacing: 9) {
                 Text("Highlight color").font(.system(size: 11)).foregroundStyle(Palette.muted)
                 HStack(spacing: 12) {
                     ForEach(["Lime", "Lavender", "Peach"], id: \.self) { name in
                         Button { model.accentName = name } label: {
                             Circle().fill(color(name)).frame(width: 23, height: 23)
-                                .padding(4).overlay(Circle().strokeBorder(model.accentName == name ? color(name).opacity(0.7) : .clear, lineWidth: 1))
+                                .padding(4).overlay(Circle().strokeBorder(model.accentName == name ? color(name).opacity(0.75) : .clear, lineWidth: 1.5))
                         }.buttonStyle(.plain).accessibilityLabel("\(name) highlight color").help(name)
                     }
                 }
             }
-            VStack(spacing: 9) {
+            VStack(spacing: 8) {
                 HStack { Text("Overlay lyric size"); Spacer(); Text("\(Int(model.fontSize)) px").monospacedDigit() }
                 Slider(value: $model.fontSize, in: 18...42).controlSize(.mini).accessibilityLabel("Overlay lyric size")
-                HStack { Text("Aa").font(.system(size: 10)); Spacer(); Text("Aa").font(.system(size: 16)) }
+                HStack { Text("Aa").font(.system(size: 10)); Spacer(); Text("Aa").font(.system(size: 15)) }
             }.font(.system(size: 11)).foregroundStyle(Palette.muted)
-            VStack(spacing: 9) {
-                HStack { Text("Overlay background"); Spacer(); Text("\(Int(model.opacity * 100))%").monospacedDigit() }
-                Slider(value: $model.opacity, in: 0.15...1).controlSize(.mini).accessibilityLabel("Overlay background opacity")
-            }.font(.system(size: 11)).foregroundStyle(Palette.muted)
+            if model.overlayMode != .minimal {
+                VStack(spacing: 8) {
+                    HStack { Text("Overlay background"); Spacer(); Text("\(Int(model.opacity * 100))%").monospacedDigit() }
+                    Slider(value: $model.opacity, in: 0.15...1).controlSize(.mini).accessibilityLabel("Overlay background opacity")
+                }.font(.system(size: 11)).foregroundStyle(Palette.muted)
+                SettingSwitchRow(title: "Frosted glass backdrop", isOn: $model.overlayVibrancy)
+            }
         }
     }
 
@@ -39,23 +69,32 @@ struct AppearanceControls: View {
 
 struct SyncControls: View {
     @EnvironmentObject private var model: AppModel
+    private var isAdjusted: Bool { abs(model.offset) >= 0.05 }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 10) {
             Eyebrow(text: "TIMING")
             Text("Lyrics timing adjustment").font(.system(size: 11)).foregroundStyle(Palette.muted)
             HStack(spacing: 0) {
-                Button { model.offset = max(-10, model.offset - 0.2) } label: { Image(systemName: "minus").frame(width: 37, height: 33) }
+                Button { model.nudgeOffset(-0.2) } label: { Image(systemName: "minus").frame(width: 37, height: 32) }
                     .buttonStyle(.plain).accessibilityLabel("Delay lyrics by 0.2 seconds")
+                    .help("Delay lyrics by 0.2 s (⌥⌘← / ⌃⌥←)")
                 Spacer()
                 Text(String(format: "%+.1f s", model.offset)).font(.system(size: 14, weight: .medium, design: .monospaced))
                 Spacer()
-                Button { model.offset = min(10, model.offset + 0.2) } label: { Image(systemName: "plus").frame(width: 37, height: 33) }
+                Button { model.nudgeOffset(0.2) } label: { Image(systemName: "plus").frame(width: 37, height: 32) }
                     .buttonStyle(.plain).accessibilityLabel("Advance lyrics by 0.2 seconds")
+                    .help("Advance lyrics by 0.2 s (⌥⌘→ / ⌃⌥→)")
             }.background(Palette.background.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
             HStack {
-                Text("+ earlier · − later").font(.system(size: 9)).foregroundStyle(Palette.muted)
+                Text("+ earlier · − later").font(.system(size: 10)).foregroundStyle(Palette.muted)
                 Spacer()
-                Button("Reset") { model.offset = 0 }.font(.system(size: 9)).buttonStyle(.plain).foregroundStyle(model.accent)
+                Button("Reset") { model.resetOffset() }
+                    .font(.system(size: 10, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(isAdjusted ? model.accent : Palette.muted.opacity(0.45))
+                    .disabled(!isAdjusted)
+                    .help("Reset timing to 0.0 s (⌥⌘0 / ⌃⌥0)")
             }
         }
     }
@@ -65,38 +104,114 @@ struct AppearancePage: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Make the lyrics your own.").font(.system(size: 25, weight: .medium, design: .serif))
-                    Text("Color and size changes appear in the overlay immediately and are saved on this Mac.")
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Make the lyrics your own.").font(.system(size: 24, weight: .medium, design: .serif))
+                    Text("Overlay style, color, backdrop, and shortcuts update live and are saved on this Mac.")
                         .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 }
-                HStack(alignment: .top, spacing: 30) {
-                    VStack(spacing: 24) {
-                        AppearanceControls()
-                        Divider()
-                        SyncControls()
-                        Toggle("Lock overlay (click-through)", isOn: $model.overlayLocked)
-                            .toggleStyle(.switch).controlSize(.small).font(.system(size: 11))
-                            .onChange(of: model.overlayLocked) { _, _ in model.overlayController.updateLock() }
-                    }.frame(width: 245).padding(24).background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+                HStack(alignment: .top, spacing: 24) {
                     VStack(alignment: .leading, spacing: 16) {
-                        Eyebrow(text: "OVERLAY PREVIEW")
-                        VStack(spacing: 12) {
-                            Text("LIRIS · \(model.hasTrack ? model.title : "Your favorite music")").font(.system(size: 8, weight: .medium)).tracking(1.5).foregroundStyle(.white.opacity(0.4))
-                            Text(model.currentText).font(.system(size: model.fontSize, weight: .semibold)).foregroundStyle(model.accent).multilineTextAlignment(.center).lineLimit(3)
-                            Text(model.nextText.isEmpty ? "A story in every note." : model.nextText).font(.system(size: 15)).foregroundStyle(.white.opacity(0.45)).lineLimit(2)
-                        }.padding(28).frame(maxWidth: .infinity, minHeight: 200)
-                            .background(Palette.background.opacity(model.opacity), in: RoundedRectangle(cornerRadius: 18))
-                            .padding(20).background(LinearGradient(colors: [.gray.opacity(0.12), model.accent.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 20))
-                        Button { model.toggleOverlay() } label: { Label(model.overlayVisible ? "Hide Overlay" : "Open Overlay", systemImage: "rectangle.on.rectangle") }
-                            .buttonStyle(AccentButton(color: model.accent))
-                        Text("Drag the top handle to move the overlay. Click the padlock to lock or unlock it. Press ⇧⌘L to show or hide the overlay while Liris is active.")
-                            .font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(5)
+                        AppearanceControls()
+                        Divider().overlay(Palette.line)
+                        SyncControls()
+                        Divider().overlay(Palette.line)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Eyebrow(text: "BEHAVIOR")
+                            SettingSwitchRow(title: "Lock overlay (click-through)", isOn: $model.overlayLocked)
+                            SettingSwitchRow(title: "Auto-hide when paused", isOn: $model.autoHideOverlayWhenPaused)
+                            SettingSwitchRow(title: "Live lyric in menu bar", isOn: $model.menuBarLyricsEnabled)
+                            SettingSwitchRow(title: "Global shortcuts", isOn: $model.globalHotKeysEnabled)
+                        }
+                    }.frame(width: 262).padding(20).background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+
+                    VStack(alignment: .leading, spacing: 14) {
+                        Eyebrow(text: "LIVE OVERLAY PREVIEW")
+                        ZStack {
+                            LinearGradient(
+                                colors: [Color(red: 0.14, green: 0.17, blue: 0.20), Color(red: 0.09, green: 0.13, blue: 0.11), model.accent.opacity(0.16)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            OverlayView(interactive: false)
+                                .frame(height: model.overlayMode == .classic ? 176 : 98)
+                                .padding(14)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 204)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.line))
+
+                        HStack(spacing: 12) {
+                            Button { model.toggleOverlay() } label: {
+                                Label(model.overlayVisible ? "Hide Overlay" : "Open Overlay", systemImage: "rectangle.on.rectangle")
+                            }.buttonStyle(AccentButton(color: model.accent))
+                            if model.hasTrack {
+                                Button { model.copyCurrentLyric() } label: {
+                                    Label("Copy Active Lyric", systemImage: "doc.on.doc")
+                                }.buttonStyle(QuietButton())
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 7) {
+                            Eyebrow(text: "GLOBAL SHORTCUTS")
+                            shortcutRow("⌃⌥L", "Show or hide floating overlay")
+                            shortcutRow("⌃⌥K", "Lock or unlock click-through overlay")
+                            shortcutRow("⌃⌥← / ⌃⌥→", "Delay or advance lyrics by 0.2 s")
+                            shortcutRow("⌃⌥0", "Reset lyrics timing to 0.0 s")
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Palette.card.opacity(0.6), in: RoundedRectangle(cornerRadius: 13))
+                        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Palette.line))
+
+                        Text("Drag anywhere on the unlocked overlay to move it, or drag the bottom-right corner to resize. Hover to reveal quick timing and style controls.")
+                            .font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(4)
                     }.frame(maxWidth: .infinity)
                 }
-            }.padding(32)
+            }.padding(24)
         }
+    }
+
+    private func shortcutRow(_ keys: String, _ label: String) -> some View {
+        HStack(spacing: 10) {
+            Text(keys)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(model.accent)
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(model.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                .frame(width: 88, alignment: .leading)
+            Text(label).font(.system(size: 11)).foregroundStyle(Palette.muted)
+        }
+    }
+}
+
+private struct SearchResultRow: View {
+    @EnvironmentObject private var model: AppModel
+    @ViewState private var hovered = false
+    let record: LyricsRecord
+
+    var body: some View {
+        Button { model.select(record) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "music.note").font(.system(size: 17)).foregroundStyle(model.accent)
+                    .frame(width: 42, height: 42).background(model.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.trackName).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text([record.artistName, record.albumName ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.system(size: 11)).foregroundStyle(Palette.muted).lineLimit(1)
+                }
+                Spacer()
+                Text(record.instrumental ? "INSTRUMENTAL" : record.hasSync ? "SYNCED" : "UNTIMED")
+                    .font(.system(size: 9, weight: .semibold)).tracking(0.9).foregroundStyle(record.hasSync ? model.accent : Palette.muted)
+                Text(TimeLabel.format(record.duration)).font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.muted).frame(width: 42)
+                Image(systemName: "arrow.up.right").font(.system(size: 12)).foregroundStyle(hovered ? model.accent : Palette.muted)
+            }
+            .padding(13)
+            .background(hovered ? Color.white.opacity(0.06) : Palette.card, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(hovered ? model.accent.opacity(0.25) : .clear))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 
@@ -140,27 +255,12 @@ struct SearchView: View {
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         ForEach(model.searchResults) { record in
-                            Button { model.select(record) } label: {
-                                HStack(spacing: 15) {
-                                    Image(systemName: "music.note").font(.system(size: 18)).foregroundStyle(model.accent)
-                                        .frame(width: 44, height: 44).background(model.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(record.trackName).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                                        Text([record.artistName, record.albumName ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                                            .font(.system(size: 11)).foregroundStyle(Palette.muted).lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Text(record.instrumental ? "INSTRUMENTAL" : record.hasSync ? "SYNCED" : "UNTIMED")
-                                        .font(.system(size: 8, weight: .medium)).tracking(1).foregroundStyle(record.hasSync ? model.accent : Palette.muted)
-                                    Text(TimeLabel.format(record.duration)).font(.system(size: 11, design: .monospaced)).foregroundStyle(Palette.muted).frame(width: 40)
-                                    Image(systemName: "arrow.up.right").font(.system(size: 12)).foregroundStyle(Palette.muted)
-                                }.padding(14).background(Palette.card, in: RoundedRectangle(cornerRadius: 12))
-                            }.buttonStyle(.plain)
+                            SearchResultRow(record: record)
                         }
                     }
                 }
             }
-        }.padding(32).onAppear { queryFocused = true }
+        }.padding(30).onAppear { queryFocused = true }
     }
 }
 
@@ -216,7 +316,7 @@ struct ConnectionGuide: View {
                     Text("Want a preview?").font(.system(size: 12)).foregroundStyle(Palette.muted)
                     Button("Start Visual Demo") { model.startDemo() }.buttonStyle(QuietButton())
                 }
-            }.padding(32)
+            }.padding(30)
         }
     }
 

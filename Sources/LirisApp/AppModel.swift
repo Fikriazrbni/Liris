@@ -10,6 +10,20 @@ enum Section: String, CaseIterable {
     }
 }
 
+enum OverlayMode: String, CaseIterable, Identifiable {
+    case classic = "3-Line"
+    case compact = "1-Line"
+    case minimal = "Minimal"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .classic: "text.aligncenter"
+        case .compact: "minus.rectangle"
+        case .minimal: "textformat"
+        }
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var section: Section = .listening
@@ -23,9 +37,10 @@ final class AppModel: ObservableObject {
     private(set) var lines: [LyricLine] = []
     @Published var position: Double = 0
     @Published var duration: Double = 0
-    @Published var playing = false
+    @Published var playing = false { didSet { if playing != oldValue { updateOverlayAutoHide() } } }
     @Published var loading = false
     @Published var status = "Ready to listen"
+    @Published var transientNotice: String?
     @Published var connectionError: String?
     @Published var lyricsError: String?
     @Published var lyricsResolution: LyricsResolution?
@@ -47,8 +62,40 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(saved, forKey: "trackOffsets")
         }
     }
-    @Published var overlayVisible = false
-    @Published var overlayLocked = false
+    @Published var overlayVisible = false { didSet { if overlayVisible != oldValue { updateOverlayAutoHide() } } }
+    @Published var overlayLocked: Bool {
+        didSet {
+            if persistLockState { UserDefaults.standard.set(overlayLocked, forKey: "overlayLocked") }
+            if overlayVisible { overlayController.updateLock() }
+        }
+    }
+    @Published var overlayMode: OverlayMode {
+        didSet {
+            UserDefaults.standard.set(overlayMode.rawValue, forKey: "overlayMode")
+            if overlayVisible { overlayController.updateAppearance() }
+        }
+    }
+    @Published var overlayVibrancy: Bool {
+        didSet {
+            UserDefaults.standard.set(overlayVibrancy, forKey: "overlayVibrancy")
+            if overlayVisible { overlayController.updateAppearance() }
+        }
+    }
+    @Published var autoHideOverlayWhenPaused: Bool {
+        didSet {
+            UserDefaults.standard.set(autoHideOverlayWhenPaused, forKey: "autoHideOverlayWhenPaused")
+            updateOverlayAutoHide()
+        }
+    }
+    @Published var menuBarLyricsEnabled: Bool {
+        didSet { UserDefaults.standard.set(menuBarLyricsEnabled, forKey: "menuBarLyricsEnabled") }
+    }
+    @Published var globalHotKeysEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(globalHotKeysEnabled, forKey: "globalHotKeysEnabled")
+            updateGlobalHotKeys()
+        }
+    }
     @Published var fontSize: Double { didSet { UserDefaults.standard.set(fontSize, forKey: "fontSize") } }
     @Published var opacity: Double { didSet { UserDefaults.standard.set(opacity, forKey: "opacity") } }
     @Published var accentName: String { didSet { UserDefaults.standard.set(accentName, forKey: "accent") } }
@@ -56,6 +103,13 @@ final class AppModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private let audio: any AudioCaptureControlling
     private let pollPlayer: @MainActor (MusicSource, Browser) async throws -> TrackSnapshot?
+    private let allowGlobalHotKeys: Bool
+    private let persistLockState: Bool
+    private var hotKeyManager: GlobalHotKeyManager?
+    private var overlayAutoHideTask: Task<Void, Never>?
+    private var overlayAutoHidden = false
+    private var noticeTask: Task<Void, Never>?
+    private var nextImportID = -2
     private var audioActivityPreview: AudioCaptureActivity?
     private var audioStartTask: Task<Void, Never>?
     private var audioRequest = UUID()
@@ -113,27 +167,159 @@ final class AppModel: ObservableObject {
         guard lines.indices.contains(index) else { return "" }
         return lines[index].text
     }
+    var menuBarLyricPreview: String? {
+        guard menuBarLyricsEnabled, playing, !audioActivity.isEngaged, hasTrack,
+              record?.hasSync == true, playerTimeHealth != .waiting,
+              let index = activeIndex else { return nil }
+        let raw = lines[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        return raw.count > 34 ? String(raw.prefix(33)) + "…" : raw
+    }
 
     init(connectOnLaunch: Bool = false, audio: (any AudioCaptureControlling)? = nil,
          pollPlayer: @escaping @MainActor (MusicSource, Browser) async throws -> TrackSnapshot? = { try await MediaBridge.poll(source: $0, browser: $1) }) {
         self.audio = audio ?? AutoHub.shared.audio
         self.pollPlayer = pollPlayer
+        self.allowGlobalHotKeys = connectOnLaunch
+        self.persistLockState = connectOnLaunch
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: "autoAudioEnabled") // Migrate the old opt-in; each session now requires a click.
         source = MusicSource(rawValue: defaults.string(forKey: "source") ?? "") ?? .auto
         browser = Browser(rawValue: defaults.string(forKey: "browser") ?? "") ?? .brave
-        fontSize = defaults.object(forKey: "fontSize") == nil ? 28 : defaults.double(forKey: "fontSize")
-        opacity = defaults.object(forKey: "opacity") == nil ? 0.88 : defaults.double(forKey: "opacity")
+        let rawFontSize = defaults.object(forKey: "fontSize") == nil ? 28.0 : defaults.double(forKey: "fontSize")
+        fontSize = rawFontSize.isFinite ? min(42, max(18, rawFontSize)) : 28
+        let rawOpacity = defaults.object(forKey: "opacity") == nil ? 0.88 : defaults.double(forKey: "opacity")
+        opacity = rawOpacity.isFinite ? min(1, max(0.15, rawOpacity)) : 0.88
         accentName = defaults.string(forKey: "accent") ?? "Lime"
+        overlayLocked = connectOnLaunch ? defaults.bool(forKey: "overlayLocked") : false
+        overlayMode = OverlayMode(rawValue: defaults.string(forKey: "overlayMode") ?? "") ?? .classic
+        overlayVibrancy = defaults.object(forKey: "overlayVibrancy") == nil ? true : defaults.bool(forKey: "overlayVibrancy")
+        autoHideOverlayWhenPaused = defaults.bool(forKey: "autoHideOverlayWhenPaused")
+        menuBarLyricsEnabled = defaults.bool(forKey: "menuBarLyricsEnabled")
+        globalHotKeysEnabled = defaults.object(forKey: "globalHotKeysEnabled") == nil ? true : defaults.bool(forKey: "globalHotKeysEnabled")
+
         let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("id.local.liris/lyrics", isDirectory: true)
         client = LyricsClient(cacheDirectory: cache)
         ticker = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.tick() }
+        updateGlobalHotKeys()
         if ProcessInfo.processInfo.arguments.contains("--demo") {
             startDemo()
         } else if connectOnLaunch {
             connect()
         }
+    }
+
+    private func updateGlobalHotKeys() {
+        guard allowGlobalHotKeys else { return }
+        guard globalHotKeysEnabled else {
+            hotKeyManager?.unregisterAll()
+            hotKeyManager = nil
+            return
+        }
+        let manager = hotKeyManager ?? GlobalHotKeyManager()
+        hotKeyManager = manager
+        manager.register(actions: GlobalHotKeyActions(
+            onToggleOverlay: { [weak self] in
+                self?.toggleOverlay()
+            },
+            onToggleLock: { [weak self] in
+                guard let self, self.overlayVisible else { return }
+                self.overlayLocked.toggle()
+                self.showTransientNotice(self.overlayLocked ? "Overlay locked" : "Overlay unlocked")
+            },
+            onAdvanceOffset: { [weak self] in
+                guard let self else { return }
+                self.nudgeOffset(0.2)
+            },
+            onDelayOffset: { [weak self] in
+                guard let self else { return }
+                self.nudgeOffset(-0.2)
+            },
+            onResetOffset: { [weak self] in
+                self?.resetOffset()
+            }
+        ))
+    }
+
+    func showTransientNotice(_ message: String) {
+        noticeTask?.cancel()
+        transientNotice = message
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled else { return }
+            self?.transientNotice = nil
+        }
+    }
+
+    private func updateOverlayAutoHide() {
+        overlayAutoHideTask?.cancel()
+        overlayAutoHideTask = nil
+        guard autoHideOverlayWhenPaused, overlayVisible else {
+            if overlayAutoHidden {
+                overlayAutoHidden = false
+                overlayController.setTemporarilyHidden(false)
+            }
+            return
+        }
+        if playing {
+            if overlayAutoHidden {
+                overlayAutoHidden = false
+                overlayController.setTemporarilyHidden(false)
+            }
+            return
+        }
+        overlayAutoHideTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, let self, self.autoHideOverlayWhenPaused, self.overlayVisible, !self.playing else { return }
+            self.overlayAutoHidden = true
+            self.overlayController.setTemporarilyHidden(true)
+        }
+    }
+
+    func nudgeOffset(_ delta: Double) {
+        guard delta.isFinite else { return }
+        let clamped = min(10, max(-10, offset + delta))
+        offset = (clamped * 10).rounded() / 10
+        showTransientNotice(String(format: "Timing %+.1f s", offset))
+    }
+
+    func resetOffset() {
+        offset = 0
+        showTransientNotice("Timing reset (0.0 s)")
+    }
+
+    @discardableResult
+    func copyCurrentLyric() -> Bool {
+        guard hasTrack else { return false }
+        let text: String
+        if let index = activeIndex, lines.indices.contains(index) {
+            text = lines[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !text.isEmpty, text != "♪" else { return false }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showTransientNotice("Copied current lyric")
+        return true
+    }
+
+    @discardableResult
+    func copyAllLyrics() -> Bool {
+        let content: String
+        if !lines.isEmpty {
+            content = lines.map(\.text).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
+        } else if let plain = record?.plainLyrics?.trimmingCharacters(in: .whitespacesAndNewlines), !plain.isEmpty {
+            content = plain
+        } else {
+            return false
+        }
+        guard !content.isEmpty else { return false }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(content, forType: .string)
+        showTransientNotice("Copied full lyrics")
+        return true
     }
 
     private func tick() {
@@ -321,8 +507,11 @@ final class AppModel: ObservableObject {
             guard let text = String(data: data, encoding: .utf8), !LRCParser.parse(text).isEmpty else {
                 throw BridgeError(message: "Choose a UTF-8 LRC file with timestamps such as [00:12.50].")
             }
-            select(LyricsRecord(id: -2, trackName: snapshot?.title ?? url.deletingPathExtension().lastPathComponent,
-                                artistName: snapshot?.artist ?? "Local file", duration: duration > 0 ? duration : (LRCParser.parse(text).last?.time ?? 0) + 10,
+            let parsed = LRCParser.parse(text)
+            let importID = nextImportID
+            nextImportID -= 1
+            select(LyricsRecord(id: importID, trackName: snapshot?.title ?? url.deletingPathExtension().lastPathComponent,
+                                artistName: snapshot?.artist ?? "Local file", duration: duration > 0 ? duration : (parsed.last?.time ?? 0) + 10,
                                 syncedLyrics: text))
         } catch { lyricsError = error.localizedDescription }
     }
@@ -375,11 +564,11 @@ final class AppModel: ObservableObject {
         section = .listening
     }
 
-
     func applyDiagnosticTrack(title: String, artist: String) {
         source = .auto; connected = true
         receive(TrackSnapshot(available: true, id: "diagnostic", title: title, artist: artist, position: 30, duration: 0, playing: true, positionSource: "recognition"))
     }
+
     func openAutoExtension() {
         // Register this installed bundle, so downloads require no Python/terminal setup.
         guard let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("LirisBridge"),
@@ -397,6 +586,7 @@ final class AppModel: ObservableObject {
             NSWorkspace.shared.open([url], withApplicationAt: brave, configuration: NSWorkspace.OpenConfiguration())
         }
     }
+
     var canStartAudioRecognition: Bool {
         connected && source == .auto && audio.configured && !audioActivity.isEngaged && audioStartTask == nil
     }

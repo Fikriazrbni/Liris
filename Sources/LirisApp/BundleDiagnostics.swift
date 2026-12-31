@@ -108,11 +108,14 @@ enum BundleDiagnostics {
                 model.playerTimeMessage = state == "waiting" ? "The player clock is unreliable. Lyrics will resume when timing recovers." : "Player clocks disagree. Following the progress bar."
             }
         }
-        let isOverlay = state == "overlay" || state == "overlay-audio"
+        if state == "overlay-compact" { model.overlayMode = .compact }
+        if state == "overlay-minimal" { model.overlayMode = .minimal }
+        let isOverlay = state == "overlay" || state == "overlay-audio" || state == "overlay-compact" || state == "overlay-minimal"
         let root = isOverlay ? AnyView(OverlayView().environmentObject(model).preferredColorScheme(.dark))
             : AnyView(ContentView().environmentObject(model).preferredColorScheme(.dark))
         let view = NSHostingView(rootView: root)
-        let frame = NSRect(x: 0, y: 0, width: isOverlay ? 800 : 1220, height: isOverlay ? 180 : 790)
+        let overlayHeight: CGFloat = (state == "overlay-compact" || state == "overlay-minimal") ? 104 : 184
+        let frame = NSRect(x: 0, y: 0, width: isOverlay ? 800 : 1220, height: isOverlay ? overlayHeight : 790)
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = view
         view.frame = frame

@@ -47,15 +47,15 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
             if callbacks == 0 || Date().timeIntervalSince(lastCallback) > 3 { return "Capture is on but no audio is coming in. Check your macOS permissions and audio output." }
             if pending { return "ShazamIO is identifying the sample…" }
             if lastOutcome == "error" || lastOutcome == "no-match" { return message }
-            if Date().timeIntervalSince(lastAudible) > 1.5 { return "The audio is silent or too quiet to identify. Waiting for music." }
+            if lastAudibleUptime == 0 || ProcessInfo.processInfo.systemUptime - lastAudibleUptime > 2.5 { return "The audio is silent or too quiet to identify. Waiting for music." }
             return String(format: "Sampling audio: %.1f / 12 seconds", Double(pcm.count) / 88200)
         }
     }
     private let queue = DispatchQueue(label: "id.local.liris.audio")
     private let lock = NSLock()
     private var match: (String, String, Double, Double, Double)?
-    private var lastAudible = Date.distantPast
     private var lastAudibleUptime: Double = 0
+    private var clipAudibleFrames = 0
     private var message = ""
     private var running = false
     var status: String { lock.lock(); defer { lock.unlock() }; return message }
@@ -70,7 +70,8 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
     func setSuppressed(_ value: Bool) {
         let old: Process? = lock.withLock {
             guard suppressed != value else { return nil }
-            suppressed = value; epoch = UUID(); pcm.removeAll(keepingCapacity: true); match = nil
+            suppressed = value; epoch = UUID(); pcm.removeAll(keepingCapacity: true); match = nil; clipAudibleFrames = 0
+            if value { pending = false; worker = nil }
             return value ? worker : nil
         }
         if old?.isRunning == true { old?.terminate() }
@@ -79,7 +80,7 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
     @MainActor func start() async throws {
         guard configured || diagnosticOnly else { throw BridgeError(message: "The ShazamIO runtime is missing. Run scripts/setup-shazamio.sh and rebuild the app.") }
         let token = lock.withLock { () -> UUID? in
-            guard !starting && !running && !stopping else { return nil }; starting = true; epoch = UUID(); callbacks = 0; convertedFrames = 0; attempts = 0; lastOutcome = "collecting"; pcm.removeAll(); match = nil; return epoch
+            guard !starting && !running && !stopping else { return nil }; starting = true; epoch = UUID(); callbacks = 0; convertedFrames = 0; attempts = 0; lastOutcome = "collecting"; pcm.removeAll(); match = nil; pending = false; worker = nil; nextAttempt = 0; clipAudibleFrames = 0; lastAudibleUptime = 0; return epoch
         }
         guard let token else { return }
         defer { lock.withLock { starting = false; if stream == nil { stopping = false } } }
@@ -104,7 +105,8 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
     func stop() {
         let values = lock.withLock { () -> (SCStream?, Process?) in
             let values = (stream, worker); stopping = stopping || starting || stream != nil
-            stream = nil; running = false; match = nil
+            stream = nil; running = false; match = nil; pending = false; worker = nil
+            nextAttempt = 0; clipAudibleFrames = 0; lastAudibleUptime = 0
             epoch = UUID(); pcm.removeAll(keepingCapacity: false); return values
         }
         if values.1?.isRunning == true { values.1?.terminate() }
@@ -146,7 +148,11 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
             let amplitude = energy / Float(max(1, Int(output.frameLength) / 16))
             lock.withLock { level = amplitude; convertedFrames += Int(output.frameLength) }
             if amplitude > 0.001 {
-                lock.lock(); lastAudible = Date(); lastAudibleUptime = ProcessInfo.processInfo.systemUptime; lock.unlock()
+                let audibleNow = ProcessInfo.processInfo.systemUptime
+                lock.withLock {
+                    lastAudibleUptime = audibleNow
+                    clipAudibleFrames += Int(output.frameLength)
+                }
             }
         }
         guard let samples = output.floatChannelData?[0] else { return }
@@ -165,11 +171,13 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
             pcm.append(bytes)
             let count = 12 * 44100 * 2
             if pcm.count >= count {
-                if Date().timeIntervalSince(lastAudible) < 1.5 {
+                let recentlyAudible = lastAudibleUptime > 0 && (now - lastAudibleUptime) < 2.5
+                if clipAudibleFrames >= 44100 * 2 || recentlyAudible {
                     if diagnosticOnly { lastOutcome = "capture-test-ok" }
                     else { pending = true; attempts += 1; clip = (Data(pcm.prefix(count)), chunkStart, epoch) }
                 }
                 pcm.removeAll(keepingCapacity: true)
+                clipAudibleFrames = 0
             }
         }
         lock.unlock()
@@ -179,7 +187,12 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
         guard let runtime, let script else { lock.withLock { pending = false }; return }
         Task.detached(priority: .utility) { [self] in
             let process = Process(), input = Pipe(), output = Pipe()
-            defer { if process.isRunning { process.terminate() }; lock.withLock { pending = false; worker = nil } }
+            defer {
+                if process.isRunning { process.terminate() }
+                lock.withLock {
+                    if self.epoch == token { self.pending = false; self.worker = nil }
+                }
+            }
             do {
                 process.executableURL = runtime; process.arguments = ["-I", "-B", script.path]
                 var environment = ProcessInfo.processInfo.environment
@@ -238,8 +251,8 @@ final class AudioRecognition: NSObject, SCStreamOutput, SCStreamDelegate, AudioC
     func snapshot() -> TrackSnapshot? {
         lock.lock(); defer { lock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
-        guard running, !suppressed, let match, now - match.4 < 25 else { return nil }
-        let audible = Date().timeIntervalSince(lastAudible) < 1.5
+        let audible = lastAudibleUptime > 0 && (now - lastAudibleUptime) < 2.5
+        guard running, !suppressed, let match, now - match.4 < (audible ? 42 : 25) else { return nil }
         let timeline = audible ? now : max(match.3, lastAudibleUptime)
         return TrackSnapshot(available: true, id: "audio|" + match.0 + "|" + match.1, title: match.0, artist: match.1,
             position: match.2 + max(0, timeline - match.3), duration: 0, playing: audible, advertisement: false, positionSource: "recognition")

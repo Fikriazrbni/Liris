@@ -18,7 +18,7 @@
     }
     const progress = bar?.querySelector('#progress-bar');
     const value = progress?.getAttribute('aria-valuenow');
-    const uiPosition = value != null ? Number(value) : NaN;
+    const uiPosition = value != null && value.trim() !== '' ? Number(value) : NaN;
     const uiDuration = Number(progress?.getAttribute('aria-valuemax'));
     const position = Number.isFinite(uiPosition) && Math.abs(uiPosition - video.currentTime) > 1.25 ? uiPosition : video.currentTime;
     const state = navigator.mediaSession?.playbackState;
@@ -46,7 +46,11 @@
     }
     if (message.command === 'seek' && Number.isFinite(message.target) && message.target >= 0) {
       // Do not seek a retained media node that disagrees with the visible player.
-      if (Math.abs(video.currentTime - snapshot().position) <= 1.25) video.currentTime = Math.min(message.target, video.duration);
+      if (Math.abs(video.currentTime - snapshot().position) <= 1.25) {
+        video.currentTime = Number.isFinite(video.duration) && video.duration > 0
+          ? Math.min(message.target, video.duration)
+          : message.target;
+      }
     }
   });
 })();

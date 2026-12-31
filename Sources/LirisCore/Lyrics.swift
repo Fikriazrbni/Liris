@@ -10,10 +10,20 @@ public struct LyricLine: Identifiable, Equatable, Sendable {
 }
 
 public enum LRCParser {
-    /// Supports repeated timestamps, centiseconds/milliseconds, BOM and file offsets.
+    private static let timestampRegex = try! NSRegularExpression(pattern: #"\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]"#)
+    private static let offsetRegex = try! NSRegularExpression(pattern: #"(?i)\[offset:\s*([+-]?\d+)\s*\]"#)
+    private static let inlineTimingRegex = try! NSRegularExpression(pattern: #"<\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?>"#)
+    private static let multiSpaceRegex = try! NSRegularExpression(pattern: #"[ \t]{2,}"#)
+
+    public static func hasTimestamps(in input: String?) -> Bool {
+        guard let input, !input.isEmpty else { return false }
+        let range = NSRange(input.startIndex..., in: input)
+        return timestampRegex.firstMatch(in: input, range: range) != nil
+    }
+
+    /// Supports repeated timestamps, centiseconds/milliseconds, enhanced inline word tags, BOM and file offsets.
     public static func parse(_ input: String) -> [LyricLine] {
-        let regex = try! NSRegularExpression(pattern: #"\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]"#)
-        let offsetRegex = try! NSRegularExpression(pattern: #"(?i)\[offset:\s*([+-]?\d+)\s*\]"#)
+        guard !input.isEmpty else { return [] }
         let inputRange = NSRange(input.startIndex..., in: input)
         var offset = 0.0
         if let m = offsetRegex.firstMatch(in: input, range: inputRange), let r = Range(m.range(at: 1), in: input) {
@@ -22,9 +32,17 @@ public enum LRCParser {
         var values: [(Double, String, Int)] = []
         for raw in input.components(separatedBy: .newlines) {
             let line = raw.replacingOccurrences(of: "\u{feff}", with: "")
-            let matches = regex.matches(in: line, range: NSRange(line.startIndex..., in: line))
+                .replacingOccurrences(of: "\r", with: "")
+            let matches = timestampRegex.matches(in: line, range: NSRange(line.startIndex..., in: line))
             guard let last = matches.last, let end = Range(last.range, in: line)?.upperBound else { continue }
-            let text = String(line[end...]).trimmingCharacters(in: .whitespaces)
+            var rawText = String(line[end...])
+            if rawText.contains("<") {
+                let textRange = NSRange(rawText.startIndex..., in: rawText)
+                rawText = inlineTimingRegex.stringByReplacingMatches(in: rawText, range: textRange, withTemplate: "")
+                let collapsedRange = NSRange(rawText.startIndex..., in: rawText)
+                rawText = multiSpaceRegex.stringByReplacingMatches(in: rawText, range: collapsedRange, withTemplate: " ")
+            }
+            let text = rawText.trimmingCharacters(in: .whitespaces)
             for match in matches {
                 func group(_ n: Int) -> String { Range(match.range(at: n), in: line).map { String(line[$0]) } ?? "" }
                 let fraction = group(3)
@@ -59,7 +77,7 @@ public struct LyricsRecord: Codable, Identifiable, Equatable, Sendable {
     public let plainLyrics: String?
     public let syncedLyrics: String?
     public var lines: [LyricLine] { LRCParser.parse(syncedLyrics ?? "") }
-    public var hasSync: Bool { !lines.isEmpty }
+    public var hasSync: Bool { LRCParser.hasTimestamps(in: syncedLyrics) }
 
     /// A different timing version must not silently outlive the actual song.
     /// Ignore empty end markers; imported files remain available for manual use.
@@ -102,7 +120,8 @@ public enum LyricsMatcher {
 public enum TimeLabel {
     public static func format(_ seconds: Double) -> String {
         guard seconds.isFinite else { return "0:00" }
-        let whole = Int(max(0, seconds))
+        let clamped = min(max(0, seconds), Double(Int.max / 2))
+        let whole = Int(clamped)
         return String(format: "%d:%02d", whole / 60, whole % 60)
     }
 }

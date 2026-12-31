@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 enum MusicSource: String, CaseIterable, Identifiable {
@@ -49,6 +50,13 @@ struct BridgeError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+private final class PipeDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    func set(_ newData: Data) { lock.withLock { data = newData } }
+    func get() -> Data { lock.withLock { data } }
+}
+
 /// Executes fixed scripts without a shell. The process has a bounded lifetime and is killed on cancellation.
 enum ScriptRunner {
     static func run(_ source: String) async throws -> String {
@@ -58,9 +66,25 @@ enum ScriptRunner {
             process.arguments = ["-l", "AppleScript", "-"]
             let input = Pipe(), output = Pipe(), errors = Pipe()
             process.standardInput = input; process.standardOutput = output; process.standardError = errors
+            _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             try process.run()
             defer { if process.isRunning { process.terminate() } }
-            input.fileHandleForWriting.write(Data(source.utf8))
+
+            let stdoutBox = PipeDataBox()
+            let stderrBox = PipeDataBox()
+            let drainGroup = DispatchGroup()
+            drainGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                stdoutBox.set(output.fileHandleForReading.readDataToEndOfFile())
+                drainGroup.leave()
+            }
+            drainGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                stderrBox.set(errors.fileHandleForReading.readDataToEndOfFile())
+                drainGroup.leave()
+            }
+
+            try? input.fileHandleForWriting.write(contentsOf: Data(source.utf8))
             try? input.fileHandleForWriting.close()
             let deadline = Date().addingTimeInterval(15)
             while process.isRunning {
@@ -70,8 +94,13 @@ enum ScriptRunner {
                 }
                 try await Task.sleep(for: .milliseconds(80))
             }
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            let error = errors.fileHandleForReading.readDataToEndOfFile()
+            await withCheckedContinuation { continuation in
+                drainGroup.notify(queue: .global(qos: .utility)) {
+                    continuation.resume()
+                }
+            }
+            let data = stdoutBox.get()
+            let error = stderrBox.get()
             guard process.terminationStatus == 0 else {
                 let details = String(decoding: error, as: UTF8.self)
                 if details.contains("-1743") || details.localizedCaseInsensitiveContains("not authorized") {
@@ -119,9 +148,13 @@ enum MediaBridge {
         // AppleScript returns a list of fields separated by ASCII unit separators.
         let fields = result.components(separatedBy: "\u{1f}")
         guard fields.count == 9 else { return nil }
+        let isSpotifyAd = source == .spotify && (
+            fields[0].lowercased().hasPrefix("spotify:ad:") ||
+            (fields[2].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && fields[1].caseInsensitiveCompare("Advertisement") == .orderedSame)
+        )
         return TrackSnapshot(available: true, id: fields[0], title: fields[1], artist: fields[2],
                              album: fields[3], artwork: fields[4], position: Double(fields[5].replacingOccurrences(of: ",", with: ".")) ?? 0,
-                             duration: Double(fields[6].replacingOccurrences(of: ",", with: ".")) ?? 0, playing: fields[7] == "playing", advertisement: false)
+                             duration: Double(fields[6].replacingOccurrences(of: ",", with: ".")) ?? 0, playing: fields[7] == "playing", advertisement: isSpotifyAd)
     }
 
     private static func youtubeProbe() throws -> String {

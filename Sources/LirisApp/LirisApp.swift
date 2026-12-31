@@ -39,6 +39,11 @@ struct LirisApp: App {
         } label: {
             if model.audioActivity.isEngaged {
                 Label("Liris · Audio On", systemImage: "record.circle.fill")
+            } else if let preview = model.menuBarLyricPreview {
+                HStack(spacing: 5) {
+                    Image(nsImage: LirisMark.image)
+                    Text(preview)
+                }.accessibilityLabel("Liris: \(preview)")
             } else {
                 Image(nsImage: LirisMark.image).accessibilityLabel("Liris")
             }
@@ -49,17 +54,25 @@ struct LirisApp: App {
             CommandMenu("Lyrics") {
                 Button("Find Lyrics") { model.section = .search }.keyboardShortcut("f")
                 Button("Import LRC File…") { model.importLRC() }.keyboardShortcut("o")
+                Button("Copy Current Lyric") { model.copyCurrentLyric() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(!model.hasTrack)
+                Divider()
+                Button(model.playing ? "Pause" : "Play") { model.togglePlayback() }
+                    .disabled(!model.hasTrack)
                 Divider()
                 Button(model.overlayVisible ? "Hide Overlay" : "Show Overlay") { model.toggleOverlay() }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Button(model.overlayLocked ? "Unlock Overlay" : "Lock Overlay") {
                     model.overlayLocked.toggle(); model.overlayController.updateLock()
-                }
+                }.keyboardShortcut("l", modifiers: [.command, .shift, .option])
                 Divider()
-                Button("Advance lyrics by 0.2 seconds") { model.offset = min(10, model.offset + 0.2) }
+                Button("Advance lyrics by 0.2 seconds") { model.nudgeOffset(0.2) }
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-                Button("Delay lyrics by 0.2 seconds") { model.offset = max(-10, model.offset - 0.2) }
+                Button("Delay lyrics by 0.2 seconds") { model.nudgeOffset(-0.2) }
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                Button("Reset lyrics timing") { model.resetOffset() }
+                    .keyboardShortcut("0", modifiers: [.command, .option])
             }
         }
     }
@@ -97,8 +110,8 @@ final class MainWindowController {
             main.tabbingMode = .disallowed
             main.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             main.contentView = NSHostingView(rootView: ContentView().environmentObject(model)
-                .preferredColorScheme(.dark).frame(minWidth: 1040, minHeight: 700))
-            main.contentMinSize = NSSize(width: 1040, height: 700)
+                .preferredColorScheme(.dark).frame(minWidth: 960, minHeight: 660))
+            main.contentMinSize = NSSize(width: 960, height: 660)
             main.center()
             window = main
         }
@@ -118,6 +131,10 @@ struct MenuBarView: View {
         Divider()
         Text(model.hasTrack ? model.title : "Waiting for music")
         Text(model.hasTrack ? model.currentText : model.status)
+        if model.hasTrack {
+            Button(model.playing ? "Pause" : "Play") { model.togglePlayback() }
+            Button("Copy Current Lyric") { model.copyCurrentLyric() }
+        }
         ConnectionButton()
         Divider()
         Text(model.audioActivity.headline)
@@ -129,12 +146,29 @@ struct MenuBarView: View {
                 .disabled(!model.canStartAudioRecognition)
         }
         Divider()
-        Button(model.overlayVisible ? "Hide Overlay" : "Show Overlay") { model.toggleOverlay() }
+        Button(model.overlayVisible ? "Hide Overlay (⌃⌥L)" : "Show Overlay (⌃⌥L)") { model.toggleOverlay() }
         if model.overlayVisible {
-            Button(model.overlayLocked ? "Unlock Overlay" : "Lock Overlay") {
+            Button(model.overlayLocked ? "Unlock Overlay (⌃⌥K)" : "Lock Overlay (⌃⌥K)") {
                 model.overlayLocked.toggle(); model.overlayController.updateLock()
             }
         }
+        Menu("Overlay Style · \(model.overlayMode.rawValue)") {
+            ForEach(OverlayMode.allCases) { mode in
+                Button {
+                    model.overlayMode = mode
+                } label: {
+                    Text(model.overlayMode == mode ? "✓ \(mode.rawValue)" : mode.rawValue)
+                }
+            }
+        }
+        Menu(String(format: "Timing · %+.1f s", model.offset)) {
+            Button("Advance +0.2 s (⌃⌥→)") { model.nudgeOffset(0.2) }
+            Button("Delay −0.2 s (⌃⌥←)") { model.nudgeOffset(-0.2) }
+            Divider()
+            Button("Reset to 0.0 s (⌃⌥0)") { model.resetOffset() }
+                .disabled(abs(model.offset) < 0.05)
+        }
+        Toggle("Menu Bar Lyrics", isOn: $model.menuBarLyricsEnabled)
         Divider()
         Button("Quit") { NSApp.terminate(nil) }
     }
@@ -162,17 +196,30 @@ struct AccentButton: ButtonStyle {
     var color: Color
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 12, weight: .semibold))
-            .padding(.horizontal, 16).padding(.vertical, 11)
+            .padding(.horizontal, 16).padding(.vertical, 10)
             .foregroundStyle(Color.black.opacity(0.85)).background(color.opacity(configuration.isPressed ? 0.72 : 1), in: RoundedRectangle(cornerRadius: 9))
     }
 }
 
 struct QuietButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(Color.white.opacity(configuration.isPressed ? 0.12 : 0.055), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.line))
+        QuietButtonBody(configuration: configuration)
+    }
+
+    private struct QuietButtonBody: View {
+        @ViewState private var hovered = false
+        let configuration: Configuration
+
+        var body: some View {
+            configuration.label.font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(
+                    Color.white.opacity(configuration.isPressed ? 0.14 : hovered ? 0.095 : 0.055),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(hovered ? Color.white.opacity(0.14) : Palette.line))
+                .onHover { hovered = $0 }
+        }
     }
 }
 

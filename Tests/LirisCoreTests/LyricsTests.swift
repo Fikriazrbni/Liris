@@ -50,8 +50,44 @@ import CryptoKit
 
     @Test func testTimeFormattingIsSafe() {
         #expect(TimeLabel.format(-20) == "0:00")
+        #expect(TimeLabel.format(.nan) == "0:00")
         #expect(TimeLabel.format(.infinity) == "0:00")
+        #expect(TimeLabel.format(-.infinity) == "0:00")
+        #expect(TimeLabel.format(0) == "0:00")
         #expect(TimeLabel.format(185.9) == "3:05")
+        let overAnHour = TimeLabel.format(3661)
+        #expect(overAnHour == "61:01" || overAnHour == "1:01:01")
+        for huge in [Double.greatestFiniteMagnitude, 1e20] {
+            let formatted = TimeLabel.format(huge)
+            #expect(!formatted.isEmpty)
+            #expect(formatted.contains(":"))
+        }
+    }
+
+    @Test func testEnhancedLRCInlineTagsAndCRLF() {
+        let input = "[00:05.00]<00:05.00>Hello <00:05.50>world\r\n[00:10.25]<00:10.25>Second <00:10.80>line\r\n"
+        let lines = LRCParser.parse(input)
+        #expect(lines.map(\.time) == [5.0, 10.25])
+        #expect(lines.map(\.text) == ["Hello world", "Second line"])
+        #expect(lines.allSatisfy { !$0.text.contains("<") && !$0.text.contains("\r") })
+    }
+
+    @Test func testHasSyncMatchesParsedLinesAcrossRecordStates() {
+        let empty = LyricsRecord(id: 1, trackName: "Song", artistName: "Artist", duration: 100, syncedLyrics: "")
+        let nilSynced = LyricsRecord(id: 2, trackName: "Song", artistName: "Artist", duration: 100)
+        let plainOnly = LyricsRecord(id: 3, trackName: "Song", artistName: "Artist", duration: 100,
+                                     plainLyrics: "Untimed line", syncedLyrics: "No timestamps here")
+        let synced = LyricsRecord(id: 4, trackName: "Song", artistName: "Artist", duration: 100,
+                                  syncedLyrics: "[00:05.00]Hello\r\n[00:10.00]World")
+        let instrumental = LyricsRecord(id: 5, trackName: "Song", artistName: "Artist", duration: 100, instrumental: true)
+        for record in [empty, nilSynced, plainOnly, synced, instrumental] {
+            #expect(record.hasSync == !record.lines.isEmpty)
+        }
+        #expect(!empty.hasSync)
+        #expect(!nilSynced.hasSync)
+        #expect(!plainOnly.hasSync)
+        #expect(synced.hasSync)
+        #expect(!instrumental.hasSync)
     }
 
     @Test func testMatchingRejectsTimestampsBeyondSongEvenWhenDurationMatches() {
@@ -239,6 +275,58 @@ final class MockLyricsProtocol: URLProtocol {
         MockLyricsProtocol.respond = { _ in (500, ["Content-Type": "application/json"], Data("{}".utf8)) }
         let result = try await client(cache: folder).resolve(TrackSignature(title: "Song", artist: "Artist", duration: 100))
         #expect(result.record?.id == 1); #expect(result.confidence == .uncertain); #expect(!result.comparedVersions)
+    }
+
+    @Test func resolveReusesTrimmedSearchCacheWhenArtistIsEmptyOrTitleHasWhitespace() async throws {
+        let solo = LyricsRecord(id: 31, trackName: "Solo Track", artistName: "", duration: 100,
+            syncedLyrics: "[00:10]First line\n[00:20]Second line\n[00:30]Third line")
+        var searchRequests = 0
+        MockLyricsProtocol.respond = { request in
+            if request.url!.path.hasSuffix("/get") {
+                return (404, ["Content-Type": "application/json"], Data("{}".utf8))
+            }
+            searchRequests += 1
+            return (200, ["Content-Type": "application/json"], try! JSONEncoder().encode([solo]))
+        }
+        let service = client()
+        let emptyArtist = try await service.resolve(TrackSignature(title: "  Solo Track  ", artist: "", duration: 100))
+        #expect(emptyArtist.record?.id == 31)
+        #expect(searchRequests == 1)
+
+        let padded = LyricsRecord(id: 32, trackName: "Padded Song", artistName: "Artist", duration: 100,
+            syncedLyrics: "[00:10]Opening\n[00:20]Middle\n[00:30]Ending")
+        searchRequests = 0
+        MockLyricsProtocol.respond = { request in
+            if request.url!.path.hasSuffix("/get") {
+                return (200, ["Content-Type": "application/json"], try! JSONEncoder().encode(padded))
+            }
+            searchRequests += 1
+            return (200, ["Content-Type": "application/json"], try! JSONEncoder().encode([padded]))
+        }
+        _ = try await service.search("Padded Song Artist")
+        #expect(searchRequests == 1)
+        let resolvedPadded = try await service.resolve(TrackSignature(title: "  Padded Song", artist: "Artist  ", duration: 100))
+        #expect(resolvedPadded.record?.id == 32)
+        #expect(searchRequests == 1)
+    }
+
+    @Test func oversizedRetryAfterIsCappedSafely() async throws {
+        var requests = 0
+        MockLyricsProtocol.respond = { _ in
+            requests += 1
+            return (429, ["Retry-After": "999999"], Data("throttled".utf8))
+        }
+        let service = client()
+        for _ in 0..<2 {
+            do {
+                _ = try await service.search("Song")
+                Issue.record("Expected throttling")
+            } catch let error as LyricsClientError {
+                guard case .throttled(let seconds) = error else { Issue.record("Wrong error"); return }
+                #expect(seconds > 0 && seconds <= 300)
+            }
+        }
+        #expect(requests == 1)
     }
 }
 
