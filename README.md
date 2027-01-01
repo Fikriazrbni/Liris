@@ -60,8 +60,9 @@ Connect to the player, then click **Enable Audio** to identify music playing thr
 
 ## Features
 
-- **Synced lyrics** follow the playback position reported by YouTube or YouTube Music through the browser extension.
-- **Floating overlay** shows the song title and the previous, current, and next lines. Adjust the highlight color, text size, and opacity. On Mac, the header also shows the artist when available. Click the padlock to lock or unlock the overlay.
+- **Synced lyrics** follow the playback position reported by YouTube or YouTube Music through the browser extension, or directly via Spotify and Apple Music on Mac. Hover lines to see timestamps and right-click to copy a line or the full lyrics.
+- **Floating overlay** shows the song title, artist, and synced lyrics above other windows and full-screen apps. On Mac, switch between **3-Line**, **1-Line**, and **Minimal** styles, toggle the frosted glass backdrop, drag anywhere on the overlay to move it, hover for quick timing/style controls, lock it for click-through, or auto-hide it when paused.
+- **Global shortcuts & menu bar controls (Mac)** let you toggle the overlay (`⌃⌥L`), lock or unlock it (`⌃⌥K`), and nudge or reset timing (`⌃⌥←` / `⌃⌥→` / `⌃⌥0`) from any app without Accessibility permissions. Optionally show the active lyric line directly in the macOS menu bar.
 - **Lyrics search** finds songs on LRCLIB. Pick a different version or import a timed LRC file. Cached lyrics are available offline.
 
 ## Screenshots

@@ -30,7 +30,8 @@ flowchart LR
 | `LirisApp/AppModel.swift` | UI state, serial polling, task cancellation, request generations, playback time reference |
 | `LirisApp/ContentView.swift` | Now Playing, track card, scrolling lyrics, playback controls |
 | `LirisApp/DetailViews.swift` | Search, appearance settings, sync controls, permissions guide |
-| `LirisApp/OverlayController.swift` | Floating NSPanel across Spaces and full-screen apps, saved window position, click-through mode |
+| `LirisApp/OverlayController.swift` | Floating NSPanel across Spaces and full-screen apps, 3-Line/1-Line/Minimal styles, frosted glass vibrancy, hover controls, full-body drag, saved frame with screen recovery, click-through lock, and paused auto-hide |
+| `LirisApp/GlobalHotKeyManager.swift` | System-wide Carbon `RegisterEventHotKey` shortcuts (`⌃⌥L`, `⌃⌥K`, `⌃⌥←`, `⌃⌥→`, `⌃⌥0`) without requiring Accessibility permissions |
 
 ## Synchronization
 
